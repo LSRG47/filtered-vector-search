@@ -14,8 +14,16 @@ if(HAS_MARCH_NATIVE)
 endif()
 add_compile_options(-Wall -Wextra)
 
-add_library(vs src/brute_force.cpp)
+add_library(vs src/brute_force.cpp src/hnsw.cpp)
 target_include_directories(vs PUBLIC src)
 
 add_executable(bench bench/main.cpp)
 target_link_libraries(bench PRIVATE vs)
+
+add_executable(hnsw_bench bench/hnsw_bench.cpp)
+target_link_libraries(hnsw_bench PRIVATE vs)
+
+enable_testing()
+add_executable(test_brute_force tests/test_brute_force.cpp)
+target_link_libraries(test_brute_force PRIVATE vs)
+add_test(NAME brute_force COMMAND test_brute_force)
