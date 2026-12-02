@@ -1,0 +1,5 @@
+clang-format==23.1.5
+cmake==4.5.1
+hnswlib==0.8.0
+matplotlib==3.11.2
+numpy==2.5.5

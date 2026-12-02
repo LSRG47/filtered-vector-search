@@ -12,8 +12,8 @@ float l2_squared(const float* a, const float* b, std::size_t dim) {
     return sum;
 }
 
-std::vector<int> brute_force_knn(const float* base, std::size_t n, std::size_t dim,
-                                 const float* query, std::size_t k) {
+std::vector<int> brute_force_knn(const float* base, std::size_t n, std::size_t dim, const float* query,
+                                 std::size_t k) {
     // Max-heap of (distance, id): the worst of the current best k is always on top.
     std::priority_queue<std::pair<float, int>> heap;
     for (std::size_t i = 0; i < n; ++i) {

@@ -23,7 +23,9 @@ This project measures both baselines across filter selectivities, then designs a
 | 6. Product quantization, on-disk index, server | Stretch |
 
 ## Results
-_Coming with milestone 2._
+_HNSW numbers coming with milestone 2. Reference curve from hnswlib on SIFT-small:_
+
+![Recall vs QPS](docs/recall_qps.png)
 
 ## Build and run
 ```bash
@@ -34,8 +36,13 @@ ctest --test-dir build --output-on-failure
 ./build/bench      data/siftsmall/siftsmall_base.fvecs data/siftsmall/siftsmall_query.fvecs data/siftsmall/siftsmall_groundtruth.ivecs
 ./build/hnsw_bench data/siftsmall/siftsmall_base.fvecs data/siftsmall/siftsmall_query.fvecs data/siftsmall/siftsmall_groundtruth.ivecs
 
-pip install hnswlib numpy
+pip install -r requirements-dev.txt
 python scripts/hnswlib_baseline.py data/siftsmall/siftsmall   # reference numbers to beat
+python scripts/make_filtered_workload.py data/siftsmall/siftsmall   # filtered benchmark + exact answers
+
+# memory-bug checking build (run by CI on Linux)
+cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DENABLE_SANITIZERS=ON && cmake --build build-asan -j
+ctest --test-dir build-asan --output-on-failure
 ```
 
 ## Layout
@@ -44,4 +51,4 @@ python scripts/hnswlib_baseline.py data/siftsmall/siftsmall   # reference number
 - `src/hnsw.*`: HNSW index (in progress)
 - `bench/`: recall and throughput benchmarks
 - `tests/`: correctness tests (run by CI on every push)
-- `scripts/`: dataset download, hnswlib reference benchmark
+- `scripts/`: dataset download, hnswlib reference benchmark, filtered-workload generator, result plotting

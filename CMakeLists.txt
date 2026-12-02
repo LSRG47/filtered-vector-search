@@ -14,6 +14,13 @@ if(HAS_MARCH_NATIVE)
 endif()
 add_compile_options(-Wall -Wextra)
 
+# Debug builds with AddressSanitizer + UndefinedBehaviorSanitizer catch memory and UB bugs at runtime.
+option(ENABLE_SANITIZERS "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+if(ENABLE_SANITIZERS)
+  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -g)
+  add_link_options(-fsanitize=address,undefined)
+endif()
+
 add_library(vs src/brute_force.cpp src/hnsw.cpp)
 target_include_directories(vs PUBLIC src)
 

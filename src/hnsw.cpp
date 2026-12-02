@@ -5,13 +5,17 @@
 #include <cmath>
 
 HNSW::HNSW(std::size_t dim, std::size_t M, std::size_t ef_construction, unsigned seed)
-    : dim_(dim), M_(M), M0_(2 * M), ef_construction_(ef_construction),
-      level_mult_(1.0 / std::log(static_cast<double>(M))), rng_(seed) {}
+    : dim_(dim),
+      M_(M),
+      M0_(2 * M),
+      ef_construction_(ef_construction),
+      level_mult_(1.0 / std::log(static_cast<double>(M))),
+      rng_(seed) {}
 
 int HNSW::random_level() { return 0; }
 
-std::vector<std::pair<float, int>> HNSW::search_layer(const float*, const std::vector<int>&,
-                                                      std::size_t, int) const {
+std::vector<std::pair<float, int>> HNSW::search_layer(const float*, const std::vector<int>&, std::size_t,
+                                                      int) const {
     return {};  // TODO: beam search on one layer
 }
 

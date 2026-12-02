@@ -1,5 +1,6 @@
 // Usage: ./hnsw_bench <base.fvecs> <query.fvecs> <groundtruth.ivecs> [k=10] [M=16] [ef_construction=200]
 // Builds an HNSW index, then sweeps the query-time beam width (ef) and reports recall@k and QPS.
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -17,7 +18,8 @@ static double seconds_since(Clock::time_point t) {
 
 int main(int argc, char** argv) {
     if (argc < 4) {
-        std::fprintf(stderr, "usage: %s base.fvecs query.fvecs groundtruth.ivecs [k] [M] [ef_construction]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s base.fvecs query.fvecs groundtruth.ivecs [k] [M] [ef_construction]\n",
+                     argv[0]);
         return 1;
     }
     const std::size_t k = argc > 4 ? std::atoi(argv[4]) : 10;
@@ -26,14 +28,16 @@ int main(int argc, char** argv) {
     auto base = load_vecs<float>(argv[1]);
     auto queries = load_vecs<float>(argv[2]);
     auto truth = load_vecs<int32_t>(argv[3]);
-    std::printf("base %zu x %zu, queries %zu, k = %zu, M = %zu, ef_construction = %zu\n",
-                base.rows, base.dim, queries.rows, k, M, efc);
+    std::printf("base %zu x %zu, queries %zu, k = %zu, M = %zu, ef_construction = %zu\n", base.rows, base.dim,
+                queries.rows, k, M, efc);
 
     // Brute-force speed, for comparison.
+    // Time brute force on at most 100 queries: on 1M vectors, all 10K would take far too long.
+    const std::size_t brute_n = std::min<std::size_t>(queries.rows, 100);
     auto t = Clock::now();
-    for (std::size_t q = 0; q < queries.rows; ++q)
+    for (std::size_t q = 0; q < brute_n; ++q)
         brute_force_knn(base.data.data(), base.rows, base.dim, queries.row(q), k);
-    double brute_qps = queries.rows / seconds_since(t);
+    double brute_qps = brute_n / seconds_since(t);
     std::printf("brute force: %.1f QPS\n", brute_qps);
 
     // Build.
@@ -54,8 +58,8 @@ int main(int argc, char** argv) {
             for (int id : found) hits += expected.count(id);
         }
         double qps = queries.rows / seconds_since(t);
-        std::printf("%6zu  %8.4f  %10.1f  %7.1fx\n", ef,
-                    static_cast<double>(hits) / (queries.rows * k), qps, qps / brute_qps);
+        std::printf("%6zu  %8.4f  %10.1f  %7.1fx\n", ef, static_cast<double>(hits) / (queries.rows * k), qps,
+                    qps / brute_qps);
     }
     return 0;
 }

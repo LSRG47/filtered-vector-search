@@ -3,10 +3,18 @@ on: [push, pull_request]
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - name: release
+            flags: -DCMAKE_BUILD_TYPE=Release
+          - name: sanitizers
+            flags: -DCMAKE_BUILD_TYPE=Debug -DENABLE_SANITIZERS=ON
+    name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build ${{ matrix.flags }}
       - name: Build
         run: cmake --build build -j
       - name: Test
