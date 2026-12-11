@@ -46,4 +46,10 @@ private:
     std::vector<std::vector<std::vector<int>>> links_;  // links_[id][layer] = neighbor ids
     int entry_point_ = -1;                              // node where every search starts
     int max_level_ = -1;                                // top layer of the whole graph
+
+    // Visited marks for search_layer, reused across calls: a node counts as visited when its tag equals the
+    // current epoch, so starting a new search is just ++epoch instead of clearing an array of size n.
+    // (mutable: search is logically const. Not thread-safe; parallel search will need one per thread.)
+    mutable std::vector<unsigned> visited_tag_;
+    mutable unsigned epoch_ = 0;
 };

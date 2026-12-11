@@ -1,6 +1,7 @@
-// HNSW implementation, Stage A: a single-layer navigable small world graph (layer 0 only).
-// Stage B adds random levels and greedy descent through upper layers; the interface in hnsw.hpp already has
-// them.
+// HNSW implementation (Malkov & Yashunin).
+// Every node lives on layer 0; a random few also live on higher layers, exponentially fewer per layer.
+// Searches greedily descend the sparse upper layers to get close to the query fast, then do a wide beam
+// search on layer 0.
 #include "hnsw.hpp"
 
 #include <algorithm>
@@ -18,7 +19,12 @@ HNSW::HNSW(std::size_t dim, std::size_t M, std::size_t ef_construction, unsigned
       level_mult_(1.0 / std::log(static_cast<double>(M))),
       rng_(seed) {}
 
-int HNSW::random_level() { return 0; }  // Stage A: every node lives on layer 0 only
+int HNSW::random_level() {
+    // P(level >= l) = M^-l: about 1 in 16 nodes reaches layer 1, 1 in 256 layer 2, ... (for M = 16).
+    std::uniform_real_distribution<double> uniform(0.0, 1.0);
+    double u = 1.0 - uniform(rng_);  // in (0, 1], so log(u) is finite
+    return static_cast<int>(std::floor(-std::log(u) * level_mult_));
+}
 
 std::vector<std::pair<float, int>> HNSW::search_layer(const float* query,
                                                       const std::vector<int>& entry_points, std::size_t ef,
@@ -28,10 +34,15 @@ std::vector<std::pair<float, int>> HNSW::search_layer(const float* query,
     // results: farthest on top (max-heap), so the worst of the best ef is cheap to check and drop.
     std::priority_queue<P, std::vector<P>, std::greater<P>> candidates;
     std::priority_queue<P> results;
-    std::vector<char> visited(size(), 0);
+
+    if (visited_tag_.size() < size()) visited_tag_.resize(size(), 0);
+    if (++epoch_ == 0) {  // counter wrapped around: clear once and start over
+        std::fill(visited_tag_.begin(), visited_tag_.end(), 0);
+        epoch_ = 1;
+    }
 
     for (int e : entry_points) {
-        visited[e] = 1;
+        visited_tag_[e] = epoch_;
         float d = l2_squared(query, vec(e), dim_);
         candidates.push({d, e});
         results.push({d, e});
@@ -44,8 +55,8 @@ std::vector<std::pair<float, int>> HNSW::search_layer(const float* query,
         if (results.size() >= ef && d > results.top().first) break;
 
         for (int n : links_[c][layer]) {
-            if (visited[n]) continue;
-            visited[n] = 1;
+            if (visited_tag_[n] == epoch_) continue;
+            visited_tag_[n] = epoch_;
             float dn = l2_squared(query, vec(n), dim_);
             if (results.size() < ef || dn < results.top().first) {
                 candidates.push({dn, n});
@@ -85,37 +96,63 @@ std::vector<int> HNSW::select_neighbors(const std::vector<std::pair<float, int>>
 
 void HNSW::add(const float* v) {
     const int id = static_cast<int>(size());
+    const int level = random_level();
     data_.insert(data_.end(), v, v + dim_);
-    levels_.push_back(random_level());
-    links_.emplace_back(1);  // one neighbor list: layer 0
+    levels_.push_back(level);
+    links_.emplace_back(level + 1);  // one neighbor list per layer this node lives on
 
     if (entry_point_ < 0) {  // first node: nothing to link to yet
         entry_point_ = id;
-        max_level_ = 0;
+        max_level_ = level;
         return;
     }
 
-    // Find the closest existing nodes with a wide beam, then link to up to M of them (both directions).
-    auto nearest = search_layer(vec(id), {entry_point_}, ef_construction_, 0);
-    links_[id][0] = select_neighbors(nearest, M_);
-    for (int n : links_[id][0]) {
-        auto& theirs = links_[n][0];
-        theirs.push_back(id);
-        if (theirs.size() > M0_) {
-            // Too many links: re-pick this node's neighbors with the same rule.
-            const float* nv = vec(n);
-            std::vector<std::pair<float, int>> cands;
-            cands.reserve(theirs.size());
-            for (int t : theirs) cands.push_back({l2_squared(nv, vec(t), dim_), t});
-            std::sort(cands.begin(), cands.end());
-            theirs = select_neighbors(cands, M0_);
+    // 1. Above the new node's top layer: greedy walk (beam of 1) toward it, just to find a good starting
+    // point.
+    std::vector<int> entry = {entry_point_};
+    for (int layer = max_level_; layer > level; --layer)
+        entry = {search_layer(vec(id), entry, 1, layer).front().second};
+
+    // 2. On each layer the node lives on (top down): find its nearest nodes, link to up to M of them.
+    for (int layer = std::min(level, max_level_); layer >= 0; --layer) {
+        auto nearest = search_layer(vec(id), entry, ef_construction_, layer);
+        const std::size_t cap = layer == 0 ? M0_ : M_;  // layer 0 is denser: 2M links
+        links_[id][layer] = select_neighbors(nearest, M_);
+        for (int n : links_[id][layer]) {
+            auto& theirs = links_[n][layer];
+            theirs.push_back(id);
+            if (theirs.size() > cap) {
+                // Too many links: re-pick this node's neighbors with the same rule.
+                const float* nv = vec(n);
+                std::vector<std::pair<float, int>> cands;
+                cands.reserve(theirs.size());
+                for (int t : theirs) cands.push_back({l2_squared(nv, vec(t), dim_), t});
+                std::sort(cands.begin(), cands.end());
+                theirs = select_neighbors(cands, cap);
+            }
         }
+        // The nearest nodes found here are the starting points one layer down.
+        entry.clear();
+        for (const auto& [dist, n] : nearest) {
+            (void)dist;
+            entry.push_back(n);
+        }
+    }
+
+    if (level > max_level_) {  // new tallest node: searches start here from now on
+        entry_point_ = id;
+        max_level_ = level;
     }
 }
 
 std::vector<int> HNSW::search(const float* query, std::size_t k, std::size_t ef) const {
     if (entry_point_ < 0) return {};
-    auto found = search_layer(query, {entry_point_}, std::max(ef, k), 0);
+    // Greedy descent through the upper layers, then a wide beam search on layer 0.
+    int entry = entry_point_;
+    for (int layer = max_level_; layer > 0; --layer)
+        entry = search_layer(query, {entry}, 1, layer).front().second;
+    auto found = search_layer(query, {entry}, std::max(ef, k), 0);
+
     std::vector<int> ids;
     ids.reserve(std::min(k, found.size()));
     for (std::size_t i = 0; i < found.size() && i < k; ++i) ids.push_back(found[i].second);
