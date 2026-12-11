@@ -3,7 +3,7 @@
 A vector search engine written from scratch in C++, built for **filtered** nearest-neighbor queries
 ("the 10 most similar items *where category = shoes and price < 50*"), benchmarked against hnswlib.
 
-**Status:** In progress. Exact-search baseline, benchmark harness, tests and CI are done; HNSW is next.
+**Status:** In progress. HNSW Stage A (single-layer graph) works; multi-layer HNSW is next.
 
 ## Why filtered search
 Plain approximate nearest-neighbor search is well covered by HNSW. Adding filters breaks the usual approaches:
@@ -16,7 +16,8 @@ This project measures both baselines across filter selectivities, then designs a
 | Milestone | Status |
 |---|---|
 | 1. Data loader, exact (brute-force) search, recall/QPS benchmark, tests, CI | Done |
-| 2. HNSW from scratch | In progress |
+| 2a. HNSW Stage A: single-layer graph, beam search, diverse neighbor selection | Done |
+| 2b. HNSW Stage B: random levels, greedy descent through upper layers | Next |
 | 3. Benchmark vs hnswlib on SIFT | Planned |
 | 4. Performance: SIMD distances, memory layout, multithreading | Planned |
 | 5. Filtered search: pre/post-filter baselines, then a filter-aware method | Planned |
@@ -26,6 +27,13 @@ This project measures both baselines across filter selectivities, then designs a
 _HNSW numbers coming with milestone 2. Reference curve from hnswlib on SIFT-small:_
 
 ![Recall vs QPS](docs/recall_qps.png)
+
+## Problems I hit
+- **Linking each new node to its M closest neighbors breaks on clustered data.** On a synthetic set of 100 tight
+  clusters (10K x 128), that rule built a graph whose clusters were barely connected to each other: recall@10 was
+  0.20 at ef=10 and only 0.95 at ef=320. Switching to the paper's heuristic (skip a candidate if it is closer to an
+  already chosen neighbor than to the new node, so links point in different directions) raised it to 0.94 at
+  ef=10 and 1.00 at ef=40.
 
 ## Build and run
 ```bash
@@ -48,7 +56,7 @@ ctest --test-dir build-asan --output-on-failure
 ## Layout
 - `src/dataset.hpp`: reader for the TEXMEX `.fvecs` / `.ivecs` formats
 - `src/brute_force.*`: exact k-nearest-neighbor search (ground-truth baseline)
-- `src/hnsw.*`: HNSW index (in progress)
+- `src/hnsw.*`: HNSW index (Stage A: layer 0; upper layers next)
 - `bench/`: recall and throughput benchmarks
 - `tests/`: correctness tests (run by CI on every push)
 - `scripts/`: dataset download, hnswlib reference benchmark, filtered-workload generator, result plotting

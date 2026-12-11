@@ -34,3 +34,7 @@ enable_testing()
 add_executable(test_brute_force tests/test_brute_force.cpp)
 target_link_libraries(test_brute_force PRIVATE vs)
 add_test(NAME brute_force COMMAND test_brute_force)
+
+add_executable(test_hnsw tests/test_hnsw.cpp)
+target_link_libraries(test_hnsw PRIVATE vs)
+add_test(NAME hnsw COMMAND test_hnsw)

@@ -27,6 +27,12 @@ private:
     std::vector<std::pair<float, int>> search_layer(const float* query, const std::vector<int>& entry_points,
                                                     std::size_t ef, int layer) const;
 
+    // Pick up to m neighbors from candidates (sorted closest first), preferring ones in different directions:
+    // a candidate is skipped if it is closer to an already chosen neighbor than to the base vector.
+    // This keeps the graph connected across clusters (the paper's "heuristic" neighbor selection).
+    std::vector<int> select_neighbors(const std::vector<std::pair<float, int>>& candidates,
+                                      std::size_t m) const;
+
     // Random top layer for a new node (exponentially fewer nodes on higher layers).
     int random_level();
 
