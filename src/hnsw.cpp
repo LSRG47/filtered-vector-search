@@ -26,6 +26,25 @@ int HNSW::random_level() {
     return static_cast<int>(std::floor(-std::log(u) * level_mult_));
 }
 
+std::span<const int> HNSW::neighbors(int id, int layer) const {
+    if (layer == 0) {
+        const int* slot = layer0_.data() + static_cast<std::size_t>(id) * (M0_ + 1);
+        return {slot + 1, static_cast<std::size_t>(slot[0])};
+    }
+    const auto& list = upper_[id][layer - 1];
+    return {list.data(), list.size()};
+}
+
+void HNSW::set_neighbors(int id, int layer, const std::vector<int>& ids) {
+    if (layer == 0) {
+        int* slot = layer0_.data() + static_cast<std::size_t>(id) * (M0_ + 1);
+        slot[0] = static_cast<int>(ids.size());  // callers never pass more than M0
+        std::copy(ids.begin(), ids.end(), slot + 1);
+    } else {
+        upper_[id][layer - 1] = ids;
+    }
+}
+
 std::vector<std::pair<float, int>> HNSW::search_layer(const float* query,
                                                       const std::vector<int>& entry_points, std::size_t ef,
                                                       int layer) const {
@@ -54,7 +73,11 @@ std::vector<std::pair<float, int>> HNSW::search_layer(const float* query,
         // Every remaining candidate is farther than our worst result: nothing better is reachable.
         if (results.size() >= ef && d > results.top().first) break;
 
-        for (int n : links_[c][layer]) {
+        auto adj = neighbors(c, layer);
+        for (std::size_t i = 0; i < adj.size(); ++i) {
+            // Ask the CPU to start loading the next neighbor's vector while we compute this one's distance.
+            if (i + 1 < adj.size()) __builtin_prefetch(vec(adj[i + 1]));
+            int n = adj[i];
             if (visited_tag_[n] == epoch_) continue;
             visited_tag_[n] = epoch_;
             float dn = l2_squared(query, vec(n), dim_);
@@ -99,7 +122,8 @@ void HNSW::add(const float* v) {
     const int level = random_level();
     data_.insert(data_.end(), v, v + dim_);
     levels_.push_back(level);
-    links_.emplace_back(level + 1);  // one neighbor list per layer this node lives on
+    layer0_.resize(layer0_.size() + M0_ + 1, 0);  // empty layer-0 slot (count = 0)
+    upper_.emplace_back(level);                   // one list per layer above 0 that this node lives on
 
     if (entry_point_ < 0) {  // first node: nothing to link to yet
         entry_point_ = id;
@@ -117,9 +141,11 @@ void HNSW::add(const float* v) {
     for (int layer = std::min(level, max_level_); layer >= 0; --layer) {
         auto nearest = search_layer(vec(id), entry, ef_construction_, layer);
         const std::size_t cap = layer == 0 ? M0_ : M_;  // layer 0 is denser: 2M links
-        links_[id][layer] = select_neighbors(nearest, M_);
-        for (int n : links_[id][layer]) {
-            auto& theirs = links_[n][layer];
+        const std::vector<int> mine = select_neighbors(nearest, M_);
+        set_neighbors(id, layer, mine);
+        for (int n : mine) {
+            auto current = neighbors(n, layer);
+            std::vector<int> theirs(current.begin(), current.end());
             theirs.push_back(id);
             if (theirs.size() > cap) {
                 // Too many links: re-pick this node's neighbors with the same rule.
@@ -130,6 +156,7 @@ void HNSW::add(const float* v) {
                 std::sort(cands.begin(), cands.end());
                 theirs = select_neighbors(cands, cap);
             }
+            set_neighbors(n, layer, theirs);
         }
         // The nearest nodes found here are the starting points one layer down.
         entry.clear();

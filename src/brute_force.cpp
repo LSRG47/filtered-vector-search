@@ -4,8 +4,22 @@
 #include <utility>
 
 float l2_squared(const float* a, const float* b, std::size_t dim) {
+    // 16 independent running sums, one per lane. Each lane only ever adds to itself, so the compiler can map
+    // the inner loop onto SIMD registers (NEON on Apple Silicon, AVX on x86) without reordering any float
+    // math. A single running sum can't be vectorized that way: changing the order of float additions changes
+    // the result.
+    constexpr std::size_t W = 16;
+    float acc[W] = {};
+    std::size_t i = 0;
+    for (; i + W <= dim; i += W) {
+        for (std::size_t j = 0; j < W; ++j) {
+            float d = a[i + j] - b[i + j];
+            acc[j] += d * d;
+        }
+    }
     float sum = 0.0f;
-    for (std::size_t i = 0; i < dim; ++i) {
+    for (std::size_t j = 0; j < W; ++j) sum += acc[j];
+    for (; i < dim; ++i) {  // leftover when dim isn't a multiple of 16
         float d = a[i] - b[i];
         sum += d * d;
     }

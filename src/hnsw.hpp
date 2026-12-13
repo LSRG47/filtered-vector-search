@@ -4,6 +4,7 @@
 #pragma once
 #include <cstddef>
 #include <random>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -38,12 +39,22 @@ private:
 
     const float* vec(int id) const { return data_.data() + static_cast<std::size_t>(id) * dim_; }
 
+    // Neighbor ids of node id on a layer. Layer 0 lives in one flat array (see layer0_); upper layers are
+    // rare (about 1 in 16 nodes) and small, so they keep simple per-node lists.
+    std::span<const int> neighbors(int id, int layer) const;
+    void set_neighbors(int id, int layer, const std::vector<int>& ids);
+
     std::size_t dim_, M_, M0_, ef_construction_;
     double level_mult_;
     std::mt19937 rng_;
-    std::vector<float> data_;                           // every vector, row-major
-    std::vector<int> levels_;                           // levels_[id] = top layer of node id
-    std::vector<std::vector<std::vector<int>>> links_;  // links_[id][layer] = neighbor ids
+    std::vector<float> data_;  // every vector, row-major
+    std::vector<int> levels_;  // levels_[id] = top layer of node id
+    // Layer 0, where searches spend nearly all their time: node id owns slots [id * (M0 + 1), (id + 1) * (M0
+    // + 1)), a count followed by up to M0 neighbor ids. One contiguous block instead of a vector per node
+    // means reading a node's neighbors touches one cache line or two instead of chasing pointers around the
+    // heap.
+    std::vector<int> layer0_;
+    std::vector<std::vector<std::vector<int>>> upper_;  // upper_[id][layer - 1] = neighbor ids on layers >= 1
     int entry_point_ = -1;                              // node where every search starts
     int max_level_ = -1;                                // top layer of the whole graph
 
