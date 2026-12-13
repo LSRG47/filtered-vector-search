@@ -3,7 +3,7 @@
 A vector search engine written from scratch in C++, built for **filtered** nearest-neighbor queries
 ("the 10 most similar items *where category = shoes and price < 50*"), benchmarked against hnswlib.
 
-**Status:** HNSW from scratch is 1.5-1.9x faster than hnswlib on SIFT1M at the same recall, and an adaptive filtered-search planner keeps recall >= 0.988 and at least 365 queries/s at every filter selectivity, where each fixed strategy collapses somewhere.
+**Status:** HNSW from scratch answers 1.6-2.0x more queries per second than hnswlib on SIFT1M at the same recall and builds about 2x faster (87 s with 8 threads), and an adaptive filtered-search planner keeps recall >= 0.988 and at least 365 queries/s at every filter selectivity, where each fixed strategy collapses somewhere.
 
 ## Why filtered search
 Plain approximate nearest-neighbor search is well covered by HNSW. Adding filters breaks the usual approaches:
@@ -26,20 +26,28 @@ This project measures both baselines across filter selectivities, then designs a
 
 ## Results
 **HNSW from scratch vs. hnswlib on SIFT1M** (1M vectors x 128 dims, 10K queries, recall@10, same parameters:
-M=16, ef_construction=200, one thread, Apple Silicon laptop):
+M=16, ef_construction=200, Apple Silicon laptop with 8 cores). Queries run on one thread for both; hnswlib gets
+all queries in a single call so its Python wrapper adds no per-query overhead.
 
-| ef | recall (both) | QPS, this project | QPS, hnswlib | this project vs. hnswlib |
+| ef | recall (this project / hnswlib) | QPS, this project | QPS, hnswlib | this project vs. hnswlib |
 |---|---|---|---|---|
-| 10 | 0.708 / 0.711 | 26,248 | 14,092 | 1.86x |
-| 40 | 0.927 / 0.928 | 10,029 | 6,803 | 1.47x |
-| 80 | 0.974 / 0.975 | 6,294 | 3,354 | 1.88x |
-| 160 | 0.993 / 0.993 | 3,514 | 1,989 | 1.77x |
-| 320 | 0.998 / 0.998 | 1,987 | 1,206 | 1.65x |
-| **build** | | **316 s** | **557 s** | **1.76x** |
+| 10 | 0.708 / 0.711 | 26,248 | 13,352 | 1.97x |
+| 40 | 0.927 / 0.928 | 10,029 | 6,379 | 1.57x |
+| 80 | 0.974 / 0.975 | 6,294 | 3,816 | 1.65x |
+| 160 | 0.993 / 0.993 | 3,514 | 2,114 | 1.66x |
+| 320 | 0.998 / 0.998 | 1,987 | 1,180 | 1.68x |
 
-Recall matches hnswlib within 0.003 at every setting while answering 1.5-1.9x more queries per second and building
-the index 1.76x faster. On this machine hnswlib runs its plain C++ distance loop (its hand-written SIMD paths
-target x86 SSE/AVX), so the gap on x86 would likely be smaller. Raw outputs are in `results/sift1m/`.
+| index build | this project | hnswlib | this project vs. hnswlib |
+|---|---|---|---|
+| 1 thread | 316 s | 557-646 s (two runs) | 1.8-2.0x |
+| 8 threads | 87 s | 168 s | 1.94x |
+
+Recall matches hnswlib within 0.003 at every setting while answering 1.6-2.0x more queries per second, and the
+index builds about 2x faster on one thread or eight. The parallel build is 3.6x faster than its own
+single-threaded build on this 8-core laptop (a mix of performance and efficiency cores) and reaches the same
+recall. On this machine hnswlib runs its plain C++ distance loop (its hand-written SIMD paths target x86
+SSE/AVX), so the gap on x86 would likely be smaller. Raw outputs are in `results/sift1m/`; the laptop ran each
+benchmark back to back, so expect a few percent of run-to-run noise.
 
 ![Recall vs QPS on SIFT1M](docs/recall_qps_sift1m.png)
 
@@ -51,6 +59,11 @@ alter the graph or the recall, made it 1.5-1.9x faster:
 2. **Flat layer-0 storage:** every node's layer-0 neighbor list lives in one contiguous array (count + up to 2M
    ids) instead of a vector per node, so expanding a node reads one or two cache lines instead of chasing pointers.
 3. **Prefetching:** while computing one neighbor's distance, the next neighbor's vector is already being loaded.
+
+**Parallel build.** `add_batch(vectors, n, threads)` grows every array to its final size up front (so nothing
+reallocates under a running thread) and draws all levels in order, then threads claim ids from an atomic counter.
+Each node's neighbor lists are guarded by a tiny spin lock; a thread holds at most one node lock at a time, so
+there are no deadlocks. Each thread has its own visited tags. A ThreadSanitizer build runs the parallel test in CI.
 
 ## Filtered search results
 Each SIFT1M vector gets a random integer label in [0, 1000); each query asks for its 10 nearest neighbors among

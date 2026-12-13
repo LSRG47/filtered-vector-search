@@ -1,0 +1,11 @@
+base 1000000 x 128, queries 10000, k = 10, M = 16, ef_construction = 200
+brute force: 60.3 QPS
+build: 86.73 s (11530 inserts/s, 8 threads)
+
+    ef    recall         QPS   speedup
+    10    0.7070     25916.1    430.1x
+    20    0.8370     16568.1    275.0x
+    40    0.9258      6492.9    107.8x
+    80    0.9734      3385.5     56.2x
+   160    0.9924      2164.1     35.9x
+   320    0.9975      1668.7     27.7x
