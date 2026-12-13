@@ -21,7 +21,7 @@ if(ENABLE_SANITIZERS)
   add_link_options(-fsanitize=address,undefined)
 endif()
 
-add_library(vs src/brute_force.cpp src/hnsw.cpp)
+add_library(vs src/brute_force.cpp src/hnsw.cpp src/filtered.cpp)
 target_include_directories(vs PUBLIC src)
 
 add_executable(bench bench/main.cpp)
@@ -29,6 +29,9 @@ target_link_libraries(bench PRIVATE vs)
 
 add_executable(hnsw_bench bench/hnsw_bench.cpp)
 target_link_libraries(hnsw_bench PRIVATE vs)
+
+add_executable(filtered_bench bench/filtered_bench.cpp)
+target_link_libraries(filtered_bench PRIVATE vs)
 
 enable_testing()
 add_executable(test_brute_force tests/test_brute_force.cpp)
@@ -38,3 +41,7 @@ add_test(NAME brute_force COMMAND test_brute_force)
 add_executable(test_hnsw tests/test_hnsw.cpp)
 target_link_libraries(test_hnsw PRIVATE vs)
 add_test(NAME hnsw COMMAND test_hnsw)
+
+add_executable(test_filtered tests/test_filtered.cpp)
+target_link_libraries(test_filtered PRIVATE vs)
+add_test(NAME filtered COMMAND test_filtered)

@@ -172,16 +172,86 @@ void HNSW::add(const float* v) {
     }
 }
 
-std::vector<int> HNSW::search(const float* query, std::size_t k, std::size_t ef) const {
-    if (entry_point_ < 0) return {};
-    // Greedy descent through the upper layers, then a wide beam search on layer 0.
+double HNSW::average_degree0() const {
+    if (size() == 0) return 0.0;
+    std::size_t total = 0;
+    for (std::size_t id = 0; id < size(); ++id) total += neighbors(static_cast<int>(id), 0).size();
+    return static_cast<double>(total) / size();
+}
+
+int HNSW::descend(const float* query) const {
     int entry = entry_point_;
     for (int layer = max_level_; layer > 0; --layer)
         entry = search_layer(query, {entry}, 1, layer).front().second;
-    auto found = search_layer(query, {entry}, std::max(ef, k), 0);
+    return entry;
+}
+
+std::vector<int> HNSW::search(const float* query, std::size_t k, std::size_t ef) const {
+    if (entry_point_ < 0) return {};
+    // Greedy descent through the upper layers, then a wide beam search on layer 0.
+    auto found = search_layer(query, {descend(query)}, std::max(ef, k), 0);
 
     std::vector<int> ids;
     ids.reserve(std::min(k, found.size()));
+    for (std::size_t i = 0; i < found.size() && i < k; ++i) ids.push_back(found[i].second);
+    return ids;
+}
+
+std::vector<std::pair<float, int>> HNSW::search_layer0_filtered(const float* query, int entry, std::size_t ef,
+                                                                const Filter& pass) const {
+    using P = std::pair<float, int>;
+    std::priority_queue<P, std::vector<P>, std::greater<P>> candidates;  // every node we may walk through
+    std::priority_queue<P> results;                                      // passing nodes only, worst on top
+
+    if (visited_tag_.size() < size()) visited_tag_.resize(size(), 0);
+    if (++epoch_ == 0) {
+        std::fill(visited_tag_.begin(), visited_tag_.end(), 0);
+        epoch_ = 1;
+    }
+
+    visited_tag_[entry] = epoch_;
+    float d0 = l2_squared(query, vec(entry), dim_);
+    candidates.push({d0, entry});
+    if (pass(entry)) results.push({d0, entry});
+
+    while (!candidates.empty()) {
+        auto [d, c] = candidates.top();
+        candidates.pop();
+        // Same stopping rule as the unfiltered search, but measured against the worst *passing* result.
+        if (results.size() >= ef && d > results.top().first) break;
+
+        auto adj = neighbors(c, 0);
+        for (std::size_t i = 0; i < adj.size(); ++i) {
+            if (i + 1 < adj.size()) __builtin_prefetch(vec(adj[i + 1]));
+            int n = adj[i];
+            if (visited_tag_[n] == epoch_) continue;
+            visited_tag_[n] = epoch_;
+            float dn = l2_squared(query, vec(n), dim_);
+            if (results.size() < ef || dn < results.top().first) {
+                candidates.push({dn, n});  // walk through it either way
+                if (pass(n)) {
+                    results.push({dn, n});
+                    if (results.size() > ef) results.pop();
+                }
+            }
+        }
+    }
+
+    std::vector<P> out;
+    out.reserve(results.size());
+    while (!results.empty()) {
+        out.push_back(results.top());
+        results.pop();
+    }
+    std::reverse(out.begin(), out.end());
+    return out;
+}
+
+std::vector<int> HNSW::search_filtered(const float* query, std::size_t k, std::size_t ef,
+                                       const Filter& pass) const {
+    if (entry_point_ < 0) return {};
+    auto found = search_layer0_filtered(query, descend(query), std::max(ef, k), pass);
+    std::vector<int> ids;
     for (std::size_t i = 0; i < found.size() && i < k; ++i) ids.push_back(found[i].second);
     return ids;
 }

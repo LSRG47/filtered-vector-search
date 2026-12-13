@@ -3,6 +3,7 @@
 // using Hierarchical Navigable Small World graphs" (2016).
 #pragma once
 #include <cstddef>
+#include <functional>
 #include <random>
 #include <span>
 #include <utility>
@@ -20,13 +21,30 @@ public:
     // Approximate k nearest neighbors, closest first. ef = beam width at query time (ef >= k).
     std::vector<int> search(const float* query, std::size_t k, std::size_t ef) const;
 
+    // Filtered k nearest neighbors: only ids where pass(id) is true are returned.
+    // The filter is applied during the layer-0 walk: the search may step through nodes that fail the filter
+    // (so the graph stays connected), but only passing nodes count toward the ef best results.
+    using Filter = std::function<bool(int)>;
+    std::vector<int> search_filtered(const float* query, std::size_t k, std::size_t ef,
+                                     const Filter& pass) const;
+
     std::size_t size() const { return levels_.size(); }
+    std::size_t dim() const { return dim_; }
+    const float* vector(int id) const { return vec(id); }
+    double average_degree0() const;  // average number of layer-0 links per node
 
 private:
     // Beam search on one layer, starting from entry_points.
     // Returns up to ef (distance, id) pairs, closest first.
     std::vector<std::pair<float, int>> search_layer(const float* query, const std::vector<int>& entry_points,
                                                     std::size_t ef, int layer) const;
+
+    // search_layer for layer 0 with a filter (see search_filtered).
+    std::vector<std::pair<float, int>> search_layer0_filtered(const float* query, int entry, std::size_t ef,
+                                                              const Filter& pass) const;
+
+    // Greedy descent through the upper layers: the layer-0 node to start a search from.
+    int descend(const float* query) const;
 
     // Pick up to m neighbors from candidates (sorted closest first), preferring ones in different directions:
     // a candidate is skipped if it is closer to an already chosen neighbor than to the base vector.
