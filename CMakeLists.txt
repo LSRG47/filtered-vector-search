@@ -21,8 +21,18 @@ if(ENABLE_SANITIZERS)
   add_link_options(-fsanitize=address,undefined)
 endif()
 
+# ThreadSanitizer build: catches data races in the parallel index build.
+option(ENABLE_TSAN "Build with ThreadSanitizer" OFF)
+if(ENABLE_TSAN)
+  add_compile_options(-fsanitize=thread -g)
+  add_link_options(-fsanitize=thread)
+endif()
+
+find_package(Threads REQUIRED)
+
 add_library(vs src/brute_force.cpp src/hnsw.cpp src/filtered.cpp)
 target_include_directories(vs PUBLIC src)
+target_link_libraries(vs PUBLIC Threads::Threads)
 
 add_executable(bench bench/main.cpp)
 target_link_libraries(bench PRIVATE vs)

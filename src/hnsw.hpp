@@ -2,12 +2,34 @@
 // Paper: Malkov & Yashunin, "Efficient and robust approximate nearest neighbor search
 // using Hierarchical Navigable Small World graphs" (2016).
 #pragma once
+#include <atomic>
 #include <cstddef>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <random>
 #include <span>
+#include <thread>
 #include <utility>
 #include <vector>
+
+// Tiny spin lock for the parallel build. The locked sections only copy or rewrite one neighbor list
+// (a few dozen ints), so spinning for a moment is far cheaper than putting the thread to sleep, which is what
+// a contended std::mutex does (and on macOS each sleeping waiter must be woken in turn).
+class SpinLock {
+public:
+    void lock() {
+        for (int spins = 0; flag_.exchange(true, std::memory_order_acquire); ++spins) {
+            while (flag_.load(std::memory_order_relaxed)) {
+                if (++spins > 64) std::this_thread::yield();  // holder got descheduled: let it run
+            }
+        }
+    }
+    void unlock() { flag_.store(false, std::memory_order_release); }
+
+private:
+    std::atomic<bool> flag_{false};
+};
 
 class HNSW {
 public:
@@ -17,6 +39,11 @@ public:
 
     // Insert a vector. Its id is the number of vectors added before it (0, 1, 2, ...).
     void add(const float* vec);
+
+    // Insert n vectors (row-major) using `threads` threads. Ids continue from size(), in row order.
+    // Each node's level is drawn up front in order, so the levels match a single-threaded build with the
+    // same seed; the links can differ slightly because inserts interleave.
+    void add_batch(const float* vecs, std::size_t n, unsigned threads);
 
     // Approximate k nearest neighbors, closest first. ef = beam width at query time (ef >= k).
     std::vector<int> search(const float* query, std::size_t k, std::size_t ef) const;
@@ -34,17 +61,33 @@ public:
     double average_degree0() const;  // average number of layer-0 links per node
 
 private:
+    // Visited marks for one search at a time: a node counts as visited when its tag equals the current epoch,
+    // so starting a new search is just ++epoch instead of clearing an array of size n. Each building thread
+    // has its own; single-threaded searches share visited_.
+    struct Visited {
+        std::vector<unsigned> tag;
+        unsigned epoch = 0;
+        void start(std::size_t n);
+    };
+
     // Beam search on one layer, starting from entry_points.
     // Returns up to ef (distance, id) pairs, closest first.
     std::vector<std::pair<float, int>> search_layer(const float* query, const std::vector<int>& entry_points,
-                                                    std::size_t ef, int layer) const;
+                                                    std::size_t ef, int layer, Visited& visited) const;
 
     // search_layer for layer 0 with a filter (see search_filtered).
     std::vector<std::pair<float, int>> search_layer0_filtered(const float* query, int entry, std::size_t ef,
                                                               const Filter& pass) const;
 
     // Greedy descent through the upper layers: the layer-0 node to start a search from.
-    int descend(const float* query) const;
+    int descend(const float* query, Visited& visited) const;
+
+    // Link node id (whose vector and level are already stored) into the graph. With parallel = true, takes
+    // the per-node and entry-point locks so several threads can insert at once.
+    void insert(int id, Visited& visited, bool parallel);
+
+    // Copy of a node's neighbor list; locks the node while copying when a parallel build is running.
+    void read_neighbors(int id, int layer, std::vector<int>& out) const;
 
     // Pick up to m neighbors from candidates (sorted closest first), preferring ones in different directions:
     // a candidate is skipped if it is closer to an already chosen neighbor than to the base vector.
@@ -76,9 +119,10 @@ private:
     int entry_point_ = -1;                              // node where every search starts
     int max_level_ = -1;                                // top layer of the whole graph
 
-    // Visited marks for search_layer, reused across calls: a node counts as visited when its tag equals the
-    // current epoch, so starting a new search is just ++epoch instead of clearing an array of size n.
-    // (mutable: search is logically const. Not thread-safe; parallel search will need one per thread.)
-    mutable std::vector<unsigned> visited_tag_;
-    mutable unsigned epoch_ = 0;
+    // For single-threaded searches. (mutable: search is logically const. Not safe for concurrent queries.)
+    mutable Visited visited_;
+
+    // Parallel build only: one lock per node guarding its neighbor lists, and one guarding the entry point.
+    std::unique_ptr<SpinLock[]> node_locks_;
+    std::mutex entry_lock_;  // taken once per insert, so contention is low
 };

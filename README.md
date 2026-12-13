@@ -20,7 +20,7 @@ This project measures both baselines across filter selectivities, then designs a
 | 2b. HNSW Stage B: random levels, greedy descent through upper layers, reusable visited tags | Done |
 | 3. Benchmark vs hnswlib on SIFT1M | Done |
 | 4. Performance: SIMD-friendly distances, flat layer-0 layout, prefetching | Done |
-| 4b. Multithreaded build | Planned |
+| 4b. Multithreaded build (per-node locks, ThreadSanitizer-checked in CI) | Done |
 | 5. Filtered search: pre/post-filter baselines, in-graph filtering, adaptive planner | Done |
 | 6. Product quantization, on-disk index, server | Stretch |
 
@@ -111,7 +111,9 @@ python scripts/hnswlib_baseline.py data/siftsmall/siftsmall   # reference number
 python scripts/make_filtered_workload.py data/siftsmall/siftsmall   # filtered benchmark + exact answers
 ./build/filtered_bench data/siftsmall/siftsmall                    # compare filtered strategies
 
-# memory-bug checking build (run by CI on Linux)
+./build/hnsw_bench <base> <query> <groundtruth> 10 16 200 8   # last argument: build threads
+
+# memory-bug checking build (run by CI on Linux; CI also runs a ThreadSanitizer build with -DENABLE_TSAN=ON)
 cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DENABLE_SANITIZERS=ON && cmake --build build-asan -j
 ctest --test-dir build-asan --output-on-failure
 ```

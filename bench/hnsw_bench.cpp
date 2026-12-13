@@ -1,4 +1,5 @@
 // Usage: ./hnsw_bench <base.fvecs> <query.fvecs> <groundtruth.ivecs> [k=10] [M=16] [ef_construction=200]
+//                     [build_threads=1]
 // Builds an HNSW index, then sweeps the query-time beam width (ef) and reports recall@k and QPS.
 #include <algorithm>
 #include <chrono>
@@ -18,13 +19,16 @@ static double seconds_since(Clock::time_point t) {
 
 int main(int argc, char** argv) {
     if (argc < 4) {
-        std::fprintf(stderr, "usage: %s base.fvecs query.fvecs groundtruth.ivecs [k] [M] [ef_construction]\n",
-                     argv[0]);
+        std::fprintf(
+            stderr,
+            "usage: %s base.fvecs query.fvecs groundtruth.ivecs [k] [M] [ef_construction] [build_threads]\n",
+            argv[0]);
         return 1;
     }
     const std::size_t k = argc > 4 ? std::atoi(argv[4]) : 10;
     const std::size_t M = argc > 5 ? std::atoi(argv[5]) : 16;
     const std::size_t efc = argc > 6 ? std::atoi(argv[6]) : 200;
+    const unsigned threads = argc > 7 ? std::atoi(argv[7]) : 1;
     auto base = load_vecs<float>(argv[1]);
     auto queries = load_vecs<float>(argv[2]);
     auto truth = load_vecs<int32_t>(argv[3]);
@@ -43,8 +47,12 @@ int main(int argc, char** argv) {
     // Build.
     HNSW index(base.dim, M, efc);
     t = Clock::now();
-    for (std::size_t i = 0; i < base.rows; ++i) index.add(base.row(i));
-    std::printf("build: %.2f s (%.0f inserts/s)\n\n", seconds_since(t), base.rows / seconds_since(t));
+    if (threads > 1)
+        index.add_batch(base.data.data(), base.rows, threads);
+    else
+        for (std::size_t i = 0; i < base.rows; ++i) index.add(base.row(i));
+    std::printf("build: %.2f s (%.0f inserts/s, %u thread%s)\n\n", seconds_since(t),
+                base.rows / seconds_since(t), threads, threads == 1 ? "" : "s");
 
     // Query sweep.
     std::printf("%6s  %8s  %10s  %8s\n", "ef", "recall", "QPS", "speedup");

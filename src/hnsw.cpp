@@ -5,9 +5,11 @@
 #include "hnsw.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <functional>
 #include <queue>
+#include <thread>
 
 #include "brute_force.hpp"
 
@@ -45,23 +47,35 @@ void HNSW::set_neighbors(int id, int layer, const std::vector<int>& ids) {
     }
 }
 
+void HNSW::Visited::start(std::size_t n) {
+    if (tag.size() < n) tag.resize(n, 0);
+    if (++epoch == 0) {  // counter wrapped around: clear once and start over
+        std::fill(tag.begin(), tag.end(), 0);
+        epoch = 1;
+    }
+}
+
+void HNSW::read_neighbors(int id, int layer, std::vector<int>& out) const {
+    std::unique_lock<SpinLock> lock;
+    if (node_locks_) lock = std::unique_lock<SpinLock>(node_locks_[id]);
+    auto adj = neighbors(id, layer);
+    out.assign(adj.begin(), adj.end());
+}
+
 std::vector<std::pair<float, int>> HNSW::search_layer(const float* query,
                                                       const std::vector<int>& entry_points, std::size_t ef,
-                                                      int layer) const {
+                                                      int layer, Visited& visited) const {
     using P = std::pair<float, int>;  // (distance, id)
     // candidates: closest on top (min-heap), the next node to expand.
     // results: farthest on top (max-heap), so the worst of the best ef is cheap to check and drop.
     std::priority_queue<P, std::vector<P>, std::greater<P>> candidates;
     std::priority_queue<P> results;
 
-    if (visited_tag_.size() < size()) visited_tag_.resize(size(), 0);
-    if (++epoch_ == 0) {  // counter wrapped around: clear once and start over
-        std::fill(visited_tag_.begin(), visited_tag_.end(), 0);
-        epoch_ = 1;
-    }
+    visited.start(size());
+    std::vector<int> buffer;  // neighbor copy, only used during a parallel build
 
     for (int e : entry_points) {
-        visited_tag_[e] = epoch_;
+        visited.tag[e] = visited.epoch;
         float d = l2_squared(query, vec(e), dim_);
         candidates.push({d, e});
         results.push({d, e});
@@ -73,13 +87,19 @@ std::vector<std::pair<float, int>> HNSW::search_layer(const float* query,
         // Every remaining candidate is farther than our worst result: nothing better is reachable.
         if (results.size() >= ef && d > results.top().first) break;
 
-        auto adj = neighbors(c, layer);
+        std::span<const int> adj;
+        if (node_locks_) {  // another thread may be rewriting c's links: copy them under its lock
+            read_neighbors(c, layer, buffer);
+            adj = buffer;
+        } else {
+            adj = neighbors(c, layer);
+        }
         for (std::size_t i = 0; i < adj.size(); ++i) {
             // Ask the CPU to start loading the next neighbor's vector while we compute this one's distance.
             if (i + 1 < adj.size()) __builtin_prefetch(vec(adj[i + 1]));
             int n = adj[i];
-            if (visited_tag_[n] == epoch_) continue;
-            visited_tag_[n] = epoch_;
+            if (visited.tag[n] == visited.epoch) continue;
+            visited.tag[n] = visited.epoch;
             float dn = l2_squared(query, vec(n), dim_);
             if (results.size() < ef || dn < results.top().first) {
                 candidates.push({dn, n});
@@ -119,13 +139,54 @@ std::vector<int> HNSW::select_neighbors(const std::vector<std::pair<float, int>>
 
 void HNSW::add(const float* v) {
     const int id = static_cast<int>(size());
-    const int level = random_level();
     data_.insert(data_.end(), v, v + dim_);
-    levels_.push_back(level);
+    levels_.push_back(random_level());
     layer0_.resize(layer0_.size() + M0_ + 1, 0);  // empty layer-0 slot (count = 0)
-    upper_.emplace_back(level);                   // one list per layer above 0 that this node lives on
+    upper_.emplace_back(levels_.back());          // one list per layer above 0 that this node lives on
+    insert(id, visited_, false);
+}
 
-    if (entry_point_ < 0) {  // first node: nothing to link to yet
+void HNSW::add_batch(const float* vecs, std::size_t n, unsigned threads) {
+    if (n == 0) return;
+    // Grow every array to its final size first: nothing may reallocate while threads are reading it.
+    const std::size_t first = size(), total = first + n;
+    data_.insert(data_.end(), vecs, vecs + n * dim_);
+    for (std::size_t i = 0; i < n; ++i) levels_.push_back(random_level());  // in order: same levels every run
+    layer0_.resize(total * (M0_ + 1), 0);
+    for (std::size_t i = first; i < total; ++i) upper_.emplace_back(levels_[i]);
+
+    std::size_t next_id = first;
+    if (entry_point_ < 0) insert(static_cast<int>(next_id++), visited_, false);  // the graph needs a start
+
+    threads = std::max(1u, threads);
+    if (threads == 1) {
+        for (; next_id < total; ++next_id) insert(static_cast<int>(next_id), visited_, false);
+        return;
+    }
+    node_locks_ = std::make_unique<SpinLock[]>(total);
+    std::atomic<std::size_t> next{next_id};
+    std::vector<std::thread> pool;
+    for (unsigned t = 0; t < threads; ++t) {
+        pool.emplace_back([&] {
+            Visited visited;  // per thread
+            for (std::size_t id; (id = next.fetch_add(1)) < total;)
+                insert(static_cast<int>(id), visited, true);
+        });
+    }
+    for (auto& th : pool) th.join();
+    node_locks_.reset();  // back to lock-free single-threaded mode
+}
+
+void HNSW::insert(int id, Visited& visited, bool parallel) {
+    const int level = levels_[id];
+    // Read the entry point under its lock. A node that will become the new top of the graph keeps the lock
+    // for its whole insert, so two threads can't both install themselves as the entry point.
+    std::unique_lock<std::mutex> entry_guard;
+    if (parallel) entry_guard = std::unique_lock<std::mutex>(entry_lock_);
+    const int entry_point = entry_point_, top = max_level_;
+    if (parallel && level <= top) entry_guard.unlock();
+
+    if (entry_point < 0) {  // first node: nothing to link to yet
         entry_point_ = id;
         max_level_ = level;
         return;
@@ -133,19 +194,26 @@ void HNSW::add(const float* v) {
 
     // 1. Above the new node's top layer: greedy walk (beam of 1) toward it, just to find a good starting
     // point.
-    std::vector<int> entry = {entry_point_};
-    for (int layer = max_level_; layer > level; --layer)
-        entry = {search_layer(vec(id), entry, 1, layer).front().second};
+    std::vector<int> entry = {entry_point};
+    for (int layer = top; layer > level; --layer)
+        entry = {search_layer(vec(id), entry, 1, layer, visited).front().second};
 
     // 2. On each layer the node lives on (top down): find its nearest nodes, link to up to M of them.
-    for (int layer = std::min(level, max_level_); layer >= 0; --layer) {
-        auto nearest = search_layer(vec(id), entry, ef_construction_, layer);
+    std::vector<int> theirs;
+    for (int layer = std::min(level, top); layer >= 0; --layer) {
+        auto nearest = search_layer(vec(id), entry, ef_construction_, layer, visited);
         const std::size_t cap = layer == 0 ? M0_ : M_;  // layer 0 is denser: 2M links
         const std::vector<int> mine = select_neighbors(nearest, M_);
-        set_neighbors(id, layer, mine);
+        {
+            std::unique_lock<SpinLock> lock;
+            if (parallel) lock = std::unique_lock<SpinLock>(node_locks_[id]);
+            set_neighbors(id, layer, mine);
+        }
         for (int n : mine) {
+            std::unique_lock<SpinLock> lock;  // only ever one node lock held at a time: no deadlocks
+            if (parallel) lock = std::unique_lock<SpinLock>(node_locks_[n]);
             auto current = neighbors(n, layer);
-            std::vector<int> theirs(current.begin(), current.end());
+            theirs.assign(current.begin(), current.end());
             theirs.push_back(id);
             if (theirs.size() > cap) {
                 // Too many links: re-pick this node's neighbors with the same rule.
@@ -166,7 +234,7 @@ void HNSW::add(const float* v) {
         }
     }
 
-    if (level > max_level_) {  // new tallest node: searches start here from now on
+    if (level > top) {  // new tallest node: searches start here from now on (entry lock still held)
         entry_point_ = id;
         max_level_ = level;
     }
@@ -179,17 +247,17 @@ double HNSW::average_degree0() const {
     return static_cast<double>(total) / size();
 }
 
-int HNSW::descend(const float* query) const {
+int HNSW::descend(const float* query, Visited& visited) const {
     int entry = entry_point_;
     for (int layer = max_level_; layer > 0; --layer)
-        entry = search_layer(query, {entry}, 1, layer).front().second;
+        entry = search_layer(query, {entry}, 1, layer, visited).front().second;
     return entry;
 }
 
 std::vector<int> HNSW::search(const float* query, std::size_t k, std::size_t ef) const {
     if (entry_point_ < 0) return {};
     // Greedy descent through the upper layers, then a wide beam search on layer 0.
-    auto found = search_layer(query, {descend(query)}, std::max(ef, k), 0);
+    auto found = search_layer(query, {descend(query, visited_)}, std::max(ef, k), 0, visited_);
 
     std::vector<int> ids;
     ids.reserve(std::min(k, found.size()));
@@ -203,13 +271,9 @@ std::vector<std::pair<float, int>> HNSW::search_layer0_filtered(const float* que
     std::priority_queue<P, std::vector<P>, std::greater<P>> candidates;  // every node we may walk through
     std::priority_queue<P> results;                                      // passing nodes only, worst on top
 
-    if (visited_tag_.size() < size()) visited_tag_.resize(size(), 0);
-    if (++epoch_ == 0) {
-        std::fill(visited_tag_.begin(), visited_tag_.end(), 0);
-        epoch_ = 1;
-    }
-
-    visited_tag_[entry] = epoch_;
+    Visited& visited = visited_;
+    visited.start(size());
+    visited.tag[entry] = visited.epoch;
     float d0 = l2_squared(query, vec(entry), dim_);
     candidates.push({d0, entry});
     if (pass(entry)) results.push({d0, entry});
@@ -224,8 +288,8 @@ std::vector<std::pair<float, int>> HNSW::search_layer0_filtered(const float* que
         for (std::size_t i = 0; i < adj.size(); ++i) {
             if (i + 1 < adj.size()) __builtin_prefetch(vec(adj[i + 1]));
             int n = adj[i];
-            if (visited_tag_[n] == epoch_) continue;
-            visited_tag_[n] = epoch_;
+            if (visited.tag[n] == visited.epoch) continue;
+            visited.tag[n] = visited.epoch;
             float dn = l2_squared(query, vec(n), dim_);
             if (results.size() < ef || dn < results.top().first) {
                 candidates.push({dn, n});  // walk through it either way
@@ -250,7 +314,7 @@ std::vector<std::pair<float, int>> HNSW::search_layer0_filtered(const float* que
 std::vector<int> HNSW::search_filtered(const float* query, std::size_t k, std::size_t ef,
                                        const Filter& pass) const {
     if (entry_point_ < 0) return {};
-    auto found = search_layer0_filtered(query, descend(query), std::max(ef, k), pass);
+    auto found = search_layer0_filtered(query, descend(query, visited_), std::max(ef, k), pass);
     std::vector<int> ids;
     for (std::size_t i = 0; i < found.size() && i < k; ++i) ids.push_back(found[i].second);
     return ids;
