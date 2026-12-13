@@ -3,7 +3,7 @@
 A vector search engine written from scratch in C++, built for **filtered** nearest-neighbor queries
 ("the 10 most similar items *where category = shoes and price < 50*"), benchmarked against hnswlib.
 
-**Status:** In progress. HNSW from scratch is 1.5-1.9x faster than hnswlib on SIFT1M at the same recall; filtered search is in progress.
+**Status:** HNSW from scratch is 1.5-1.9x faster than hnswlib on SIFT1M at the same recall, and an adaptive filtered-search planner keeps recall >= 0.988 and at least 365 queries/s at every filter selectivity, where each fixed strategy collapses somewhere.
 
 ## Why filtered search
 Plain approximate nearest-neighbor search is well covered by HNSW. Adding filters breaks the usual approaches:
@@ -21,7 +21,7 @@ This project measures both baselines across filter selectivities, then designs a
 | 3. Benchmark vs hnswlib on SIFT1M | Done |
 | 4. Performance: SIMD-friendly distances, flat layer-0 layout, prefetching | Done |
 | 4b. Multithreaded build | Planned |
-| 5. Filtered search: pre/post-filter baselines, in-graph filtering, adaptive planner | In progress |
+| 5. Filtered search: pre/post-filter baselines, in-graph filtering, adaptive planner | Done |
 | 6. Product quantization, on-disk index, server | Stretch |
 
 ## Results
@@ -52,6 +52,34 @@ alter the graph or the recall, made it 1.5-1.9x faster:
    ids) instead of a vector per node, so expanding a node reads one or two cache lines instead of chasing pointers.
 3. **Prefetching:** while computing one neighbor's distance, the next neighbor's vector is already being loaded.
 
+## Filtered search results
+Each SIFT1M vector gets a random integer label in [0, 1000); each query asks for its 10 nearest neighbors among
+vectors whose label falls in a range. The range width sets the selectivity: the share of vectors that pass. 1,000
+queries per selectivity, scored against exact filtered answers. Graph strategies at ef=80 (post-filter at 160):
+
+| vectors that pass | pre-filter | post-filter | in-graph | **adaptive** |
+|---|---|---|---|---|
+| 50% (500K) | 77 QPS, 1.000 | 3,239 QPS, 0.988 | 3,593 QPS, 0.988 | **3,408 QPS, 0.988** |
+| 10% (100K) | 86, 1.000 | 2,919, 0.972 | 943, 0.999 | **941, 0.999** |
+| 1% (10K) | 370, 1.000 | 353, 0.987 | 138, 1.000 | **365, 1.000** |
+| 0.1% (1K) | 838, 1.000 | 4.2, 0.947 | 20.4, 1.000 | **834, 1.000** |
+| **worst case** | 77 | 4.2 (and 0.947 recall) | 20.4 | **365** |
+
+- **Pre-filter** (scan everything that passes) is exact but slow when many vectors pass: 77 QPS at 50%.
+- **Post-filter** (normal search, over-fetch, drop failures) is fast for broad filters, but when 0.1% pass it has to
+  fetch ~20K candidates per query: 4 QPS, and it still misses answers.
+- **In-graph** (walk through every node, keep only passing ones) stays accurate, but the walk has to expand about
+  ef / selectivity nodes, so it slows 175x from 50% to 0.1%.
+- **Adaptive** estimates each filter's selectivity from 1,024 sampled ids and compares two cost estimates, counted in
+  distance computations: pre-filter ~ n x 0.05 + s x n, in-graph ~ (average degree) x ef / s. It lands within 6%
+  of the fastest strategy that matches its recall at every selectivity, and its worst case (365 QPS) is 4.7x pre-filter's, 18x
+  in-graph's and 87x post-filter's. At 1% it mixes plans per query (76% pre-filter).
+
+![Filtered search on SIFT1M](docs/filtered_sift1m.png)
+
+Full output: `results/sift1m/filtered.txt`. Reproduce with `python scripts/make_filtered_workload.py data/sift/sift`
+then `./build/filtered_bench data/sift/sift`.
+
 ## Problems I hit
 - **Linking each new node to its M closest neighbors breaks on clustered data.** On a synthetic set of 100 tight
   clusters (10K x 128), that rule built a graph whose clusters were barely connected to each other: recall@10 was
@@ -61,6 +89,13 @@ alter the graph or the recall, made it 1.5-1.9x faster:
 - **Clearing the visited array on every search is O(n).** Each insert runs several layer searches, so allocating
   and zeroing a size-n array each time makes building quadratic. Searches now share one array of tags and bump an
   epoch counter instead, so starting a search costs O(1).
+
+- **Post-filter's recall stops improving with ef.** It fetches max(ef, 2k / selectivity) results, so at 10%
+  selectivity raising ef from 40 to 160 doesn't change what it fetches (recall stays 0.972). Raising the
+  over-fetch factor would fix recall, at the cost of fetching (and computing distances for) more candidates.
+- **One fixed passing-count threshold for the planner was wrong at some ef.** A first version switched to
+  pre-filter below 20K passing vectors, which picked the slower plan at 10% selectivity on a 50K test set. The cost
+  model above accounts for ef and the graph's degree instead.
 
 ## Build and run
 ```bash

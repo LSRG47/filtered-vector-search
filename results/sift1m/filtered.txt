@@ -1,0 +1,62 @@
+base 1000000 x 128, k = 10, M = 16, ef_construction = 200
+build: 322.2 s
+
+selectivity 50%: 500260 vectors pass per query on average, 1000 queries
+  method          ef    recall         QPS
+  pre-filter       -    0.9996        77.0
+  post-filter     40    0.8957     10036.4
+  post-filter    160    0.9884      3239.3
+  in-graph        20    0.8887      9827.8
+  in-graph        40    0.9572      5919.9
+  in-graph        80    0.9882      3592.8
+  in-graph       160    0.9970      1971.5
+  adaptive        20    0.8887     10542.4
+  adaptive        40    0.9572      6087.3
+  adaptive        80    0.9882      3408.1
+  adaptive       160    0.9970      1884.0
+  adaptive chose pre-filter for 0% of queries
+
+selectivity 10%: 100025 vectors pass per query on average, 1000 queries
+  method          ef    recall         QPS
+  pre-filter       -    0.9999        86.0
+  post-filter     40    0.9722      2555.6
+  post-filter    160    0.9722      2919.1
+  in-graph        20    0.9730      3129.2
+  in-graph        40    0.9931      1652.4
+  in-graph        80    0.9989       943.4
+  in-graph       160    0.9999       516.0
+  adaptive        20    0.9730      2872.7
+  adaptive        40    0.9931      1690.4
+  adaptive        80    0.9989       940.5
+  adaptive       160    0.9999       526.8
+  adaptive chose pre-filter for 0% of queries
+
+selectivity 1%: 9996 vectors pass per query on average, 1000 queries
+  method          ef    recall         QPS
+  pre-filter       -    1.0000       369.7
+  post-filter     40    0.9870       346.3
+  post-filter    160    0.9870       353.1
+  in-graph        20    0.9972       419.7
+  in-graph        40    0.9997       243.5
+  in-graph        80    1.0000       138.2
+  in-graph       160    1.0000        79.7
+  adaptive        20    0.9977       425.6
+  adaptive        40    1.0000       342.6
+  adaptive        80    1.0000       365.0
+  adaptive       160    1.0000       365.8
+  adaptive chose pre-filter for 76% of queries
+
+selectivity 0p1%: 1001 vectors pass per query on average, 1000 queries
+  method          ef    recall         QPS
+  pre-filter       -    1.0000       838.2
+  post-filter     40    0.9466         4.6
+  post-filter    160    0.9466         4.2
+  in-graph        20    1.0000        64.3
+  in-graph        40    1.0000        36.5
+  in-graph        80    1.0000        20.4
+  in-graph       160    1.0000        10.9
+  adaptive        20    1.0000       829.4
+  adaptive        40    1.0000       827.3
+  adaptive        80    1.0000       834.3
+  adaptive       160    1.0000       833.0
+  adaptive chose pre-filter for 100% of queries
